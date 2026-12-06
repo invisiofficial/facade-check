@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+
+{% block title %}Загрузка паспорта фасадов — Проверка{% endblock %}
+
+{% block content %}
+{% set form_values = values if values is defined and values is not none else {} %}
+{% set selected_category = form_values.get('territory_category', '') %}
+{% set heritage_raw = form_values.get('is_heritage', '') %}
+{% set heritage_true = heritage_raw in [true, 'true', 'True', '1', 'yes', 'on'] %}
+
+<section class="card">
+  <div class="card-header">
+    <h1>Новая проверка паспорта фасадов</h1>
+    <p class="muted">
+      Загрузите PDF-файл паспорта фасадов и укажите сведения об объекте для предварительного анализа.
+    </p>
+  </div>
+
+  {% if error is defined and error %}
+    <div class="alert alert-error" role="alert">
+      <strong>Ошибка:</strong> {{ error }}
+    </div>
+  {% endif %}
+
+  <form method="post" action="/inspections" enctype="multipart/form-data" class="form-stack">
+    <div class="form-field">
+      <label for="file" class="field-label">PDF-документ паспорта фасадов <span class="required">*</span></label>
+      <input
+        id="file"
+        name="file"
+        type="file"
+        accept="application/pdf,.pdf"
+        required
+      >
+      <p class="field-hint">Формат PDF, максимальный размер файла — {{ max_mb }} МБ.</p>
+    </div>
+
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="address" class="field-label">Адрес объекта <span class="required">*</span></label>
+        <input
+          id="address"
+          name="address"
+          type="text"
+          value="{{ form_values.get('address', '') }}"
+          placeholder="Например: г. Новосибирск, Красный проспект, 23"
+          required
+        >
+      </div>
+
+      <div class="form-field">
+        <label for="cadastral_number" class="field-label">Кадастровый номер участка <span class="required">*</span></label>
+        <input
+          id="cadastral_number"
+          name="cadastral_number"
+          type="text"
+          value="{{ form_values.get('cadastral_number', '') }}"
+          placeholder="Например: 54:35:000000:123"
+          required
+        >
+      </div>
+    </div>
+
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="territory_category" class="field-label">Категория территории <span class="required">*</span></label>
+        <select id="territory_category" name="territory_category" required>
+          {% for cat in ['I', 'II', 'III', 'IV', 'V'] %}
+            <option value="{{ cat }}" {% if selected_category == cat or (not selected_category and cat == 'I') %}selected{% endif %}>
+              Категория {{ cat }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="form-field">
+        <label for="is_heritage" class="field-label">Объект культурного наследия (ОКН) <span class="required">*</span></label>
+        <select id="is_heritage" name="is_heritage" required>
+          <option value="false" {% if not heritage_true %}selected{% endif %}>Нет (не является ОКН)</option>
+          <option value="true" {% if heritage_true %}selected{% endif %}>Да (объект культурного наследия)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Запустить проверку</button>
+    </div>
+  </form>
+</section>
+{% endblock %}

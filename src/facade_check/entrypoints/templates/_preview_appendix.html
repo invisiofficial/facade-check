@@ -1,0 +1,58 @@
+{# Shared unique-per-page preview gallery / appendix included by _report_content.html #}
+{% set preview_ns = namespace(pages=[]) %}
+{% for r in results %}
+  {% set ev = r.get('evidence') %}
+  {% if ev and ev.get('preview') and ev.get('page') is integer and ev.get('page') >= 1 %}
+    {% set pnum = ev.get('page') %}
+    {% if pnum not in preview_ns.pages %}
+      {% set preview_ns.pages = preview_ns.pages + [pnum] %}
+    {% endif %}
+  {% endif %}
+{% endfor %}
+
+{% if preview_ns.pages %}
+  <section class="card report-section preview-appendix" id="preview-gallery">
+    <h2>{{ 'Галерея превью страниц' if interactive else 'Приложение: превью страниц документа' }} ({{ preview_ns.pages | length }})</h2>
+    <div class="appendix-grid">
+      {% for pnum in preview_ns.pages | sort %}
+        {% set meta_ns = namespace(sheet=none, kind='', refs=[]) %}
+        {% for pg in pages %}
+          {% if pg.get('number') == pnum %}
+            {% set meta_ns.sheet = pg.get('sheet') %}
+            {% set meta_ns.kind = pg.get('kind') or '' %}
+          {% endif %}
+        {% endfor %}
+        {% for r in results %}
+          {% set ev = r.get('evidence') %}
+          {% if ev and ev.get('preview') and ev.get('page') == pnum %}
+            {% set meta_ns.refs = meta_ns.refs + [{'id': r.id, 'rule_id': r.rule_id}] %}
+          {% endif %}
+        {% endfor %}
+        <figure class="appendix-preview" id="preview-page-{{ pnum }}">
+          <figcaption class="appendix-caption">
+            <strong>Превью страницы {{ pnum }}</strong>
+            {% if meta_ns.sheet is not none %}
+              <span class="pill">Лист {{ meta_ns.sheet }}</span>
+            {% endif %}
+            {% if meta_ns.kind %}
+              <span class="muted">{{ meta_ns.kind }}</span>
+            {% endif %}
+            {% if meta_ns.refs %}
+              <span class="appendix-refs muted">
+                (правила:
+                {% for ref in meta_ns.refs %}
+                  <a href="#result-{{ ref.id }}" class="mono">{{ ref.rule_id }}</a>{% if not loop.last %}, {% endif %}
+                {% endfor %})
+              </span>
+            {% endif %}
+          </figcaption>
+          <img
+            src="/api/v1/inspections/{{ inspection.id }}/pages/{{ pnum }}/preview"
+            alt="Превью страницы {{ pnum }}"
+            {% if interactive %}loading="lazy"{% endif %}
+          >
+        </figure>
+      {% endfor %}
+    </div>
+  </section>
+{% endif %}

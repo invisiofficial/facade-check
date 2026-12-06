@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+
+{% block title %}Отчёт {{ inspection.id }} — Проверка паспорта фасадов{% endblock %}
+{% block body_class %}print-view{% endblock %}
+
+{% block content %}
+<div class="action-bar no-print">
+  <a href="/inspections/{{ inspection.id }}" class="btn btn-secondary">Вернуться к проверке</a>
+  {% if inspection.status not in ['queued', 'running'] %}
+    <button type="button" class="btn btn-primary" data-action="print">Печать / Сохранить PDF</button>
+  {% endif %}
+</div>
+
+{% set is_interactive = false %}
+{% include "_report_content.html" %}
+{% endblock %}

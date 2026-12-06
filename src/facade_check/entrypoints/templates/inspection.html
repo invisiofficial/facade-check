@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+
+{% block title %}Проверка {{ inspection.id }} — Паспорт фасадов{% endblock %}
+
+{% block content %}
+{% if error is defined and error %}
+  <div class="alert alert-error" role="alert">
+    <strong>Ошибка:</strong> {{ error }}
+  </div>
+{% endif %}
+
+{% if inspection.status in ['queued', 'running'] %}
+  {% set card = inspection.get('card') or {} %}
+  <section
+    id="inspection-poller"
+    class="card waiting-card"
+    data-poll-url="/api/v1/inspections/{{ inspection.id }}"
+    data-status="{{ inspection.status }}"
+    data-poll-interval-ms="2000"
+    data-label-queued="{{ status_labels.get('queued', 'В очереди') }}"
+    data-label-running="{{ status_labels.get('running', 'Выполняется') }}"
+  >
+    <div class="waiting-head">
+      <div class="spinner" aria-hidden="true"></div>
+      <div>
+        <h1>Выполняется проверка документа</h1>
+        <p class="muted mono">ID: {{ inspection.id }}</p>
+      </div>
+    </div>
+
+    <dl class="kv-list waiting-meta">
+      <div class="kv-row">
+        <dt>Объект</dt>
+        <dd>{{ card.get('address') or '—' }}</dd>
+      </div>
+      <div class="kv-row">
+        <dt>Статус</dt>
+        <dd>
+          <span class="badge badge-status-{{ inspection.status }}" data-role="status-text">
+            {{ status_labels.get(inspection.status, inspection.status) }}
+          </span>
+        </dd>
+      </div>
+      <div class="kv-row">
+        <dt>Текущий этап</dt>
+        <dd data-role="phase-text">{{ inspection.get('phase') or 'Ожидание запуска' }}</dd>
+      </div>
+      <div class="kv-row">
+        <dt>Создана</dt>
+        <dd>{{ inspection.get('created_at') or '—' }}</dd>
+      </div>
+      {% if inspection.get('vision_model') %}
+        <div class="kv-row">
+          <dt>Модель анализа</dt>
+          <dd class="mono">{{ inspection.vision_model }}</dd>
+        </div>
+      {% endif %}
+    </dl>
+
+    <div class="waiting-footer">
+      <p class="muted" data-role="poll-note">
+        Страница автоматически обновится после завершения анализа и формирования превью.
+      </p>
+      <a href="/inspections/{{ inspection.id }}" class="btn btn-secondary">Обновить вручную</a>
+    </div>
+  </section>
+{% else %}
+  {% set results = inspection.get('results') or [] %}
+  {% set reviews = inspection.get('reviews') or {} %}
+  {% set fin_ns = namespace(total=0, reviewed=0, unreviewed=0) %}
+  {% for r in results %}
+    {% if r.outcome == 'finding' %}
+      {% set fin_ns.total = fin_ns.total + 1 %}
+      {% set rev = reviews.get(r.id) %}
+      {% if rev and rev.get('decision') in ['confirmed', 'rejected'] %}
+        {% set fin_ns.reviewed = fin_ns.reviewed + 1 %}
+      {% else %}
+        {% set fin_ns.unreviewed = fin_ns.unreviewed + 1 %}
+      {% endif %}
+    {% endif %}
+  {% endfor %}
+
+  <div class="action-bar workflow-bar no-print">
+    <div class="workflow-links">
+      <a href="/inspections/{{ inspection.id }}/report" class="btn btn-secondary">Отчёт для печати</a>
+    </div>
+
+    {% if inspection.status in ['completed', 'partial'] and not inspection.get('finalized_at') %}
+      <div class="finalize-panel">
+        <span class="finalize-counter">
+          Рассмотрено замечаний: <strong>{{ fin_ns.reviewed }}</strong> из <strong>{{ fin_ns.total }}</strong>
+          {% if fin_ns.unreviewed > 0 %}
+            (осталось: {{ fin_ns.unreviewed }})
+          {% endif %}
+        </span>
+        <form method="post" action="/inspections/{{ inspection.id }}/finalize" class="inline-form">
+          {% if fin_ns.unreviewed > 0 %}
+            <button
+              type="submit"
+              class="btn btn-primary"
+              disabled
+              aria-disabled="true"
+              title="Рассмотрите все замечания перед фиксацией"
+            >
+              Зафиксировать итог проверки
+            </button>
+          {% else %}
+            <button type="submit" class="btn btn-primary">
+              Зафиксировать итог проверки
+            </button>
+          {% endif %}
+        </form>
+      </div>
+    {% endif %}
+  </div>
+
+  {% set is_interactive = true %}
+  {% include "_report_content.html" %}
+{% endif %}
+{% endblock %}

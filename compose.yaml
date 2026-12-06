@@ -1,0 +1,39 @@
+x-app: &app
+  image: facade-check:poc
+  init: true
+  volumes:
+    - inspection-data:/data
+
+services:
+  web:
+    <<: *app
+    build: .
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz').close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  worker:
+    <<: *app
+    pull_policy: never
+    command: [python, -m, facade_check.entrypoints.worker]
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_JSON_MODE: ${LLM_JSON_MODE:-false}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 768m
+    pids_limit: 128
+    stop_grace_period: 120s
+
+volumes:
+  inspection-data:

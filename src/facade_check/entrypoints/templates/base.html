@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Проверка паспорта фасадов{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="{% block body_class %}{% endblock %}">
+  <header class="site-header no-print">
+    <div class="container header-inner">
+      <div class="brand">
+        <a href="/" class="brand-link">Проверка паспорта фасадов</a>
+      </div>
+      <nav class="header-nav" aria-label="Навигация">
+        <a href="/" class="nav-link">Новая проверка</a>
+        {% block header_actions %}{% endblock %}
+      </nav>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    {% block content %}{% endblock %}
+  </main>
+
+  <script src="/static/status.js" defer></script>
+</body>
+</html>

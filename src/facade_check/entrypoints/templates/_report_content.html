@@ -1,0 +1,452 @@
+{# Shared report body included by report.html (compact read-only) and inspection.html (interactive) #}
+{% set interactive = is_interactive | default(false) %}
+{% set card = inspection.get('card') or {} %}
+{% set pages = inspection.get('pages') or [] %}
+{% set results = inspection.get('results') or [] %}
+{% set reviews = inspection.get('reviews') or {} %}
+{% set can_review = interactive and inspection.status in ['completed', 'partial'] and not inspection.get('finalized_at') %}
+{% set heritage_flag = card.get('is_heritage') in [true, 'true', 'True', '1'] %}
+
+{% set counts = namespace(passed=0, finding=0, not_checked=0, not_applicable=0, reviewed=0, unreviewed=0) %}
+{% for r in results %}
+  {% if r.outcome == 'passed' %}
+    {% set counts.passed = counts.passed + 1 %}
+  {% elif r.outcome == 'finding' %}
+    {% set counts.finding = counts.finding + 1 %}
+    {% set rev = reviews.get(r.id) %}
+    {% if rev and rev.get('decision') in ['confirmed', 'rejected'] %}
+      {% set counts.reviewed = counts.reviewed + 1 %}
+    {% else %}
+      {% set counts.unreviewed = counts.unreviewed + 1 %}
+    {% endif %}
+  {% elif r.outcome == 'not_checked' %}
+    {% set counts.not_checked = counts.not_checked + 1 %}
+  {% elif r.outcome == 'not_applicable' %}
+    {% set counts.not_applicable = counts.not_applicable + 1 %}
+  {% endif %}
+{% endfor %}
+
+<article class="report-doc{% if not interactive %} report-compact{% endif %}">
+  <section class="card report-section">
+    <div class="section-head">
+      <div>
+        <h1>Отчёт о проверке паспорта фасадов</h1>
+        <p class="muted mono">Идентификатор проверки: {{ inspection.id }}</p>
+      </div>
+      <div class="status-cluster">
+        <span class="badge badge-status-{{ inspection.status }}">
+          {{ status_labels.get(inspection.status, inspection.status) }}
+        </span>
+        {% if inspection.get('finalized_at') %}
+          {% if inspection.get('verdict') %}
+            <span class="badge badge-verdict-{{ inspection.verdict }}">
+              {{ verdict_labels.get(inspection.verdict, inspection.verdict) }}
+            </span>
+          {% else %}
+            <span class="badge badge-warning">Недостаточно покрытия</span>
+          {% endif %}
+        {% endif %}
+      </div>
+    </div>
+
+    {% if inspection.get('error') %}
+      <div class="alert alert-error" role="alert">
+        <strong>Сообщение выполнения:</strong> {{ inspection.error }}
+      </div>
+    {% endif %}
+
+    {% if inspection.get('finalized_at') and not inspection.get('verdict') %}
+      <div class="alert alert-warning" role="status">
+        <strong>Итоговый вердикт отсутствует:</strong> недостаточное покрытие проверки — часть применимых правил не была проверена.
+      </div>
+    {% elif inspection.get('verdict') == 'expert' and (counts.not_checked or inspection.status == 'partial') %}
+      <div class="alert alert-warning" role="status">
+        <strong>Недостаточно покрытия проверки:</strong> передано на экспертное рассмотрение. Непроверенные сведения не считаются нарушением или подтверждением соответствия.
+      </div>
+    {% elif not inspection.get('finalized_at') and inspection.status in ['completed', 'partial'] %}
+      <div class="alert alert-info" role="status">
+        Проверка ожидает экспертного рассмотрения замечаний и фиксации итога.
+      </div>
+    {% endif %}
+
+    {% if inspection.get('refusal') %}
+      <p><strong>Основание отказа:</strong> {{ 'Непредставление документов' if inspection.refusal.basis == 'documents_missing' else 'Недостоверные сведения' }} — {{ inspection.refusal.reason }}</p>
+    {% endif %}
+
+    <div class="meta-grid">
+      <div class="meta-panel">
+        <h2>Карточка объекта</h2>
+        <dl class="kv-list">
+          <div class="kv-row">
+            <dt>Вид комплекта</dt>
+            <dd>{{ 'Локальное изменение (заявлено)' if card.get('package_type') == 'local_change' else 'Полный комплект' }}</dd>
+          </div>
+          <div class="kv-row">
+            <dt>Адрес</dt>
+            <dd>{{ card.get('address') or '—' }}</dd>
+          </div>
+          <div class="kv-row">
+            <dt>Кадастровый номер</dt>
+            <dd class="mono">{{ card.get('cadastral_number') or '—' }}</dd>
+          </div>
+          <div class="kv-row">
+            <dt>Категория территории</dt>
+            <dd>{{ card.get('territory_category') or '—' }} <span class="muted">(указано в карточке)</span></dd>
+          </div>
+          <div class="kv-row">
+            <dt>Объект культурного наследия</dt>
+            <dd>{{ 'Да (ОКН)' if heritage_flag else 'Нет' }} <span class="muted">(указано в карточке)</span></dd>
+          </div>
+        </dl>
+      </div>
+
+      <div class="meta-panel">
+        <h2>Сведения о проверке</h2>
+        <dl class="kv-list">
+          <div class="kv-row">
+            <dt>Статус / этап</dt>
+            <dd>
+              {{ status_labels.get(inspection.status, inspection.status) }}
+              {% if inspection.get('phase') %}({{ inspection.phase }}){% endif %}
+            </dd>
+          </div>
+          <div class="kv-row">
+            <dt>Набор правил</dt>
+            <dd class="mono">{{ inspection.get('ruleset_version') or '—' }}</dd>
+          </div>
+          <div class="kv-row">
+            <dt>Модель анализа изображений</dt>
+            <dd class="mono">{{ inspection.get('vision_model') or 'Не применялась' }}</dd>
+          </div>
+          <div class="kv-row">
+            <dt>Создана / длительность</dt>
+            <dd>
+              {{ inspection.get('created_at') or '—' }}
+              {% if inspection.get('duration_seconds') is not none %}
+                · {{ '%.1f' | format(inspection.duration_seconds) if inspection.duration_seconds is number else inspection.duration_seconds }} с
+              {% endif %}
+            </dd>
+          </div>
+          <div class="kv-row">
+            <dt>Зафиксирована</dt>
+            <dd>{{ inspection.get('finalized_at') or 'Не зафиксирована' }}</dd>
+          </div>
+        </dl>
+      </div>
+    </div>
+
+    <div class="summary-strip" aria-label="Сводка результатов">
+      <div class="summary-item">
+        <span class="summary-num">{{ results | length }}</span>
+        <span class="summary-label">Всего результатов</span>
+      </div>
+      <div class="summary-item summary-passed">
+        <span class="summary-num">{{ counts.passed }}</span>
+        <span class="summary-label">{{ outcome_labels.get('passed', 'Проверено') }}</span>
+      </div>
+      <div class="summary-item summary-finding">
+        <span class="summary-num">{{ counts.finding }}</span>
+        <span class="summary-label">{{ outcome_labels.get('finding', 'Замечание') }}</span>
+      </div>
+      <div class="summary-item summary-not-checked">
+        <span class="summary-num">{{ counts.not_checked }}</span>
+        <span class="summary-label">{{ outcome_labels.get('not_checked', 'Не проверено') }}</span>
+      </div>
+      <div class="summary-item summary-na">
+        <span class="summary-num">{{ counts.not_applicable }}</span>
+        <span class="summary-label">{{ outcome_labels.get('not_applicable', 'Неприменимо') }}</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card report-section">
+    <h2>Результаты проверки по группам требований</h2>
+
+    {% if not results %}
+      <p class="muted">Результаты проверки отсутствуют.</p>
+    {% else %}
+      {% if interactive %}
+        {% set default_filter = 'finding' if counts.finding > 0 else 'all' %}
+        <div
+          class="filter-bar no-print"
+          role="group"
+          aria-label="Фильтр результатов проверки"
+          data-filter-bar
+          data-default-filter="{{ default_filter }}"
+        >
+          <button type="button" class="filter-btn is-active" data-filter="all" aria-pressed="true">
+            <span class="filter-label">Все</span>
+            <span class="filter-count">{{ results | length }}</span>
+          </button>
+          <button type="button" class="filter-btn" data-filter="finding" aria-pressed="false">
+            <span class="filter-label">Замечания</span>
+            <span class="filter-count">{{ counts.finding }}</span>
+          </button>
+          <button type="button" class="filter-btn" data-filter="not_checked" aria-pressed="false">
+            <span class="filter-label">Не проверено</span>
+            <span class="filter-count">{{ counts.not_checked }}</span>
+          </button>
+          <button type="button" class="filter-btn" data-filter="passed" aria-pressed="false">
+            <span class="filter-label">Проверено</span>
+            <span class="filter-count">{{ counts.passed }}</span>
+          </button>
+          <button type="button" class="filter-btn" data-filter="not_applicable" aria-pressed="false">
+            <span class="filter-label">Неприменимо</span>
+            <span class="filter-count">{{ counts.not_applicable }}</span>
+          </button>
+        </div>
+
+        <p class="filter-empty-state muted is-filter-hidden" role="status" aria-live="polite" data-filter-empty>
+          По выбранному фильтру результатов нет.
+        </p>
+      {% endif %}
+
+      {# Group results in canonical A/B/V order with fallback for any extra groups #}
+      {% set preferred_groups = ['А', 'A', 'Б', 'B', 'В', 'C', 'V'] %}
+      {% set grp_ns = namespace(ordered=[], extra=[]) %}
+      {% for pg in preferred_groups %}
+        {% for r in results %}
+          {% set rule_obj = r.get('rule') or rule_catalog.get(r.rule_id, {}) %}
+          {% set grp = rule_obj.get('group') or 'Прочее' %}
+          {% if grp == pg and grp not in grp_ns.ordered %}
+            {% set grp_ns.ordered = grp_ns.ordered + [grp] %}
+          {% endif %}
+        {% endfor %}
+      {% endfor %}
+      {% for r in results %}
+        {% set rule_obj = r.get('rule') or rule_catalog.get(r.rule_id, {}) %}
+        {% set grp = rule_obj.get('group') or 'Прочее' %}
+        {% if grp not in grp_ns.ordered and grp not in grp_ns.extra %}
+          {% set grp_ns.extra = grp_ns.extra + [grp] %}
+        {% endif %}
+      {% endfor %}
+      {% set all_groups = grp_ns.ordered + grp_ns.extra %}
+
+      {% for grp in all_groups %}
+        <div class="rule-group">
+          <h3 class="group-heading">
+            {% if grp | length == 1 %}Группа {{ grp }}{% else %}{{ grp }}{% endif %}
+          </h3>
+
+          <div class="result-list">
+            {% for r in results %}
+              {% set rule = r.get('rule') or rule_catalog.get(r.rule_id, {}) %}
+              {% set r_grp = rule.get('group') or 'Прочее' %}
+              {% if r_grp == grp %}
+                {% set ev = r.get('evidence') %}
+                {% set rev = reviews.get(r.id) %}
+                {% set has_preview_link = ev and ev.get('preview') and ev.get('page') is integer and ev.get('page') >= 1 %}
+                <article
+                  class="result-card outcome-{{ r.outcome }}{% if not interactive %} result-card-compact{% endif %}"
+                  id="result-{{ r.id }}"
+                  data-outcome="{{ r.outcome }}"
+                >
+                  <div class="result-header">
+                    <div class="result-title-wrap">
+                      <span class="rule-code mono">{{ r.rule_id }}</span>
+                      <strong class="rule-title">{{ rule.get('title', r.rule_id) }}</strong>
+                    </div>
+                    <div class="result-badges">
+                      {% if not interactive and ev %}
+                        {% if ev.get('page') is not none %}
+                          <span class="pill">Стр. {{ ev.page }}</span>
+                        {% endif %}
+                        {% if ev.get('sheet') is not none %}
+                          <span class="pill">Лист {{ ev.sheet }}</span>
+                        {% endif %}
+                        {% if has_preview_link %}
+                          <a href="#preview-page-{{ ev.page }}" class="preview-jump-link">Превью стр. {{ ev.page }}</a>
+                        {% endif %}
+                      {% endif %}
+                      <span class="badge badge-outcome-{{ r.outcome }}">
+                        {{ outcome_labels.get(r.outcome, r.outcome) }}
+                      </span>
+                    </div>
+                  </div>
+
+                  {% if r.get('message') %}
+                    <p class="result-message">{{ r.message }}</p>
+                  {% endif %}
+
+                  {% if interactive %}
+                    {% if rule.get('method') or rule.get('br') or rule.get('source') or rule.get('recommendation') %}
+                      <dl class="catalog-details">
+                        {% if rule.get('method') %}
+                          <div class="catalog-row">
+                            <dt>Метод проверки</dt>
+                            <dd>{{ method_labels.get(rule.method, rule.method) }}</dd>
+                          </div>
+                        {% endif %}
+                        {% if rule.get('br') %}
+                          <div class="catalog-row">
+                            <dt>Требование</dt>
+                            <dd>{{ rule.br }}</dd>
+                          </div>
+                        {% endif %}
+                        {% if rule.get('source') %}
+                          <div class="catalog-row">
+                            <dt>Нормативное основание</dt>
+                            <dd>{{ rule.source }}</dd>
+                          </div>
+                        {% endif %}
+                        {% if rule.get('recommendation') and (r.outcome == 'finding' or r.outcome == 'not_checked') %}
+                          <div class="catalog-row">
+                            <dt>Рекомендация</dt>
+                            <dd>{{ rule.recommendation }}</dd>
+                          </div>
+                        {% endif %}
+                      </dl>
+                    {% endif %}
+
+                    {% if ev %}
+                      <div class="evidence-box">
+                        <div class="evidence-meta">
+                          <strong>Подтверждение / фрагмент:</strong>
+                          {% if ev.get('page') is not none %}
+                            <span class="pill">Стр. {{ ev.page }}</span>
+                          {% endif %}
+                          {% if ev.get('sheet') is not none %}
+                            <span class="pill">Лист {{ ev.sheet }}</span>
+                          {% endif %}
+                          {% if has_preview_link %}
+                            <a href="#preview-page-{{ ev.page }}" class="preview-jump-link">Превью стр. {{ ev.page }}</a>
+                          {% endif %}
+                        </div>
+
+                        {% if ev.get('quote') %}
+                          <blockquote class="evidence-quote">{{ ev.quote }}</blockquote>
+                        {% endif %}
+                      </div>
+                    {% endif %}
+                  {% else %}
+                    {% if ev and ev.get('quote') %}
+                      <blockquote class="evidence-quote evidence-quote-compact">{{ ev.quote }}</blockquote>
+                    {% endif %}
+
+                    {% if rule.get('method') or rule.get('br') or rule.get('source') or (rule.get('recommendation') and r.outcome in ['finding', 'not_checked']) %}
+                      <div class="compact-meta-lines">
+                        {% if rule.get('method') or rule.get('br') or rule.get('source') %}
+                          <div class="compact-meta-row">
+                            {% if rule.get('method') %}
+                              <span><strong>Метод проверки:</strong> {{ method_labels.get(rule.method, rule.method) }}</span>
+                            {% endif %}
+                            {% if rule.get('br') %}
+                              <span><strong>BR:</strong> {{ rule.br }}</span>
+                            {% endif %}
+                            {% if rule.get('source') %}
+                              <span><strong>Источник:</strong> {{ rule.source }}</span>
+                            {% endif %}
+                          </div>
+                        {% endif %}
+                        {% if rule.get('recommendation') and r.outcome in ['finding', 'not_checked'] %}
+                          <div class="compact-meta-row">
+                            <span><strong>Рекомендация:</strong> {{ rule.recommendation }}</span>
+                          </div>
+                        {% endif %}
+                      </div>
+                    {% endif %}
+                  {% endif %}
+
+                  {% if r.outcome == 'finding' %}
+                    <div class="review-box">
+                      <div class="review-current">
+                        <strong>Решение эксперта:</strong>
+                        {% if rev and rev.get('decision') %}
+                          <span class="badge badge-review-{{ rev.decision }}">
+                            {{ review_labels.get(rev.decision, rev.decision) }}
+                          </span>
+                          {% if rev.get('reason') %}
+                            <span class="review-reason">— {{ rev.reason }}</span>
+                          {% endif %}
+                        {% else %}
+                          <span class="muted">Ожидает проверки эксперта</span>
+                        {% endif %}
+                      </div>
+
+                      {% if can_review %}
+                        <form
+                          method="post"
+                          action="/inspections/{{ inspection.id }}/findings/{{ r.id }}"
+                          class="review-form no-print"
+                        >
+                          <div class="review-input-wrap">
+                            <label for="reason-{{ r.id }}" class="sr-only">Обоснование решения</label>
+                            <input
+                              id="reason-{{ r.id }}"
+                              name="reason"
+                              type="text"
+                              value="{{ rev.get('reason', '') if rev else '' }}"
+                              placeholder="Обязательное обоснование решения"
+                              maxlength="1000"
+                              required
+                            >
+                          </div>
+                          <div class="review-buttons">
+                            <button
+                              type="submit"
+                              name="decision"
+                              value="confirmed"
+                              class="btn btn-sm btn-confirm {% if rev and rev.get('decision') == 'confirmed' %}is-active{% endif %}"
+                            >
+                              Подтвердить
+                            </button>
+                            <button
+                              type="submit"
+                              name="decision"
+                              value="rejected"
+                              class="btn btn-sm btn-reject {% if rev and rev.get('decision') == 'rejected' %}is-active{% endif %}"
+                            >
+                              Отклонить
+                            </button>
+                          </div>
+                        </form>
+                      {% endif %}
+                    </div>
+                  {% endif %}
+                </article>
+              {% endif %}
+            {% endfor %}
+          </div>
+        </div>
+      {% endfor %}
+    {% endif %}
+  </section>
+
+  <section class="card report-section">
+    <h2>Страницы документа ({{ pages | length }})</h2>
+    {% if not pages %}
+      <p class="muted">Список страниц документа не сформирован.</p>
+    {% else %}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Стр.</th>
+              <th>Лист</th>
+              <th>Назначение по тексту PDF</th>
+              <th>Формат (мм)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for p in pages %}
+              <tr>
+                <td class="mono">{{ p.get('number') if p.get('number') is not none else '—' }}</td>
+                <td class="mono">{{ p.get('sheet') if p.get('sheet') is not none else '—' }}</td>
+                <td>{{ p.get('kind') or '—' }}</td>
+                <td class="mono">
+                  {% if p.get('width_mm') is not none and p.get('height_mm') is not none %}
+                    {{ ('%.1f' | format(p.width_mm)).replace('.', ',') }} × {{ ('%.1f' | format(p.height_mm)).replace('.', ',') }}
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
+  </section>
+
+  {% include "_preview_appendix.html" %}
+</article>
