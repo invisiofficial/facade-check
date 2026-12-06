@@ -91,8 +91,11 @@ async def recover_text(path: Path, pages: list[PageFacts], metadata: dict[int, P
                 if native and native.words and native.width > 0 and native.height > 0 and '\ufffd' not in native.text:
                     text = _merge(native, text)
                 candidate = identify(PageFacts(page.geometry, text))
-                if page.sheet is not None and (candidate.sheet != page.sheet or page.kind is not None):
+                if page.sheet is not None and (candidate.sheet != page.sheet or page.kind is not None
+                                               or page.identity_conflicted):
                     candidate = replace(page, text=text)
+                if native and native.source == 'pdf_text' and text.source == 'hybrid':
+                    candidate = replace(candidate, native_text=native)
                 recovered[number] = candidate
                 if candidate.sheet is not None and candidate.kind is not None:
                     return
@@ -111,7 +114,12 @@ async def recover_text(path: Path, pages: list[PageFacts], metadata: dict[int, P
     try:
         async with asyncio.timeout(seconds):
             async with asyncio.TaskGroup() as tasks:
-                for page in sorted(candidates, key=lambda p: (p.sheet not in {1, 14, 16, 17, 18}, p.geometry.number)):
+                for page in sorted(candidates, key=lambda p: (
+                        p.sheet != 1,
+                        0 if p.sheet is None and p.geometry.number <= 2 else
+                        1 if not p.text or not p.text.words or p.sheet is None else
+                        2 if p.kind is None else 3,
+                        p.geometry.number)):
                     tasks.create_task(tracked(page))
     except TimeoutError:
         for page in candidates:

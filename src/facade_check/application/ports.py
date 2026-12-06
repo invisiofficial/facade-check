@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from pathlib import Path
-from typing import BinaryIO, Protocol
+from typing import BinaryIO, Protocol, runtime_checkable
 
 from facade_check.domain.models import (
     Decision, ObjectCard, PageFacts, PageGeometry, PageMetadata, PageText, RuleResult, Status,
@@ -38,12 +38,23 @@ class PdfAnalyzer(Protocol):
     async def render(self, path: Path, page: int, output: Path) -> None: ...
 
 
+@runtime_checkable
+class RangeTextReader(Protocol):
+    async def text_for_pages(self, path: Path, pages: tuple[PageGeometry, ...]
+                             ) -> tuple[dict[int, PageText], dict[int, str]]: ...
+
+
 class OcrReader(Protocol):
     async def read(self, path: Path, page: PageGeometry) -> PageText: ...
 
 
 class MetadataReader(Protocol):
     async def read(self, path: Path, pages: tuple[PageGeometry, ...]) -> dict[int, PageMetadata]: ...
+
+
+@runtime_checkable
+class PartialMetadataReader(Protocol):
+    async def read_available(self, path: Path, pages: tuple[PageGeometry, ...]) -> dict[int, PageMetadata]: ...
 
 
 class PixelReader(Protocol):

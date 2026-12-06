@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Callable
 
 from facade_check.adapters.poppler import (
     _INVALID_XML_CHARS_RE,
@@ -15,6 +17,8 @@ from facade_check.adapters.poppler import (
 )
 from facade_check.application.ports import PdfReadError
 from facade_check.domain.models import FontSpan, ImageOccurrence, PageGeometry, PageMetadata
+
+log = logging.getLogger(__name__)
 
 _SUBSET_PREFIX_RE = re.compile(r"^(?:[A-Z]{6}\+)+")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -291,6 +295,15 @@ class PopplerMetadata:
     async def read(
         self, path: Path, pages: tuple[PageGeometry, ...]
     ) -> dict[int, PageMetadata]:
+        return await self._read(path, pages, partial=False)
+
+    async def read_available(
+        self, path: Path, pages: tuple[PageGeometry, ...],
+    ) -> dict[int, PageMetadata]:
+        return await self._read(path, pages, partial=True)
+
+    async def _read(self, path: Path, pages: tuple[PageGeometry, ...], *, partial: bool
+                    ) -> dict[int, PageMetadata]:
         pdf_path = self._runner._validate_input_path(path)
         if not pages:
             return {}
@@ -328,6 +341,30 @@ class PopplerMetadata:
             str(last_page),
             str(pdf_path),
         ]
+
+        if partial:
+            async def extract[T](command: list[str], parser: Callable[[bytes], T]) -> T | None:
+                try:
+                    raw = await self._runner._run_command(command, deadline,
+                        max_stdout_bytes=self._max_output_bytes)
+                    async with asyncio.timeout(max(0, deadline - time.monotonic())):
+                        return await asyncio.to_thread(parser, raw)
+                except (TimeoutError, PdfReadError) as error:
+                    log.warning('PDF metadata (%s) unavailable: %s', command[0], str(error) or 'timeout')
+                    return None
+
+            targets = set(pages_by_num)
+            async with asyncio.TaskGroup() as tg:
+                font_task = tg.create_task(extract(html_cmd, lambda raw: _extract_fonts_by_page(raw, targets, _FONT_XML_ZOOM)))
+                image_task = tg.create_task(extract(images_cmd, lambda raw: _extract_images_by_page(raw, targets)))
+            fonts, images = font_task.result(), image_task.result()
+            if fonts is None and images is None:
+                return {}
+            return {
+                number: PageMetadata(number, page, tuple((fonts or {}).get(number, ())),
+                                     tuple((images or {}).get(number, ())))
+                for number, page in pages_by_num.items()
+            }
 
         try:
             async with asyncio.TaskGroup() as tg:

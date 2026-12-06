@@ -1,12 +1,12 @@
 import re
 
 from facade_check.domain.models import Evidence, ObjectCard, Outcome, PageFacts, RuleResult
-from facade_check.rules.sheets import EXPECTED
+from facade_check.rules.sheets import EXPECTED, SHEET_ID, sheet_id
 
 
 _ASSIGNMENTS = {**dict.fromkeys(range(2, 5), 14), **dict.fromkeys(range(5, 8), 15),
                 **dict.fromkeys(range(8, 11), 16), **dict.fromkeys(range(11, 14), 17)}
-_REF = re.compile(r'(?:смотреть\s+совместно\s+с\s+листом|см\.?\s+лист)\s*(?:№|N)?\s*([0-9]{1,2})\b', re.I)
+_REF = re.compile(rf'(?:смотреть\s+совместно\s+с\s+листом|см\.?\s+лист)\s*(?:№|N)?\s*({SHEET_ID})(?!\w|\.\d)', re.I)
 _FILM = re.compile(r'\bдекоративная\s+пл[её]нка\s+на\s+поверхности\s+остекления'
                    r'(?:\s+|\s*[-–—:]\s*)запрещена\b', re.I)
 _CADASTRAL = re.compile(
@@ -36,13 +36,13 @@ def check_annex(pages: list[PageFacts], card: ObjectCard, *,
     results = []
     for sheet, target in _ASSIGNMENTS.items():
         page = _single(pages, sheet)
-        if page is None:
+        if page is None or (page.kind is not None and page.kind != EXPECTED[sheet]):
             continue
         body = ' '.join(page.text.text.split()) if page.text else ''
-        references = {int(match) for match in _REF.findall(body)}
-        evidence = Evidence(page.geometry.number, sheet, ', '.join(map(str, sorted(references))) or None)
+        references = {sheet_id(match) for match in _REF.findall(body)}
+        evidence = Evidence(page.geometry.number, sheet, ', '.join(sorted(map(str, references))) or None)
         if target in references and len(references) == 1:
-            result = RuleResult('sheet_references', Outcome.PASSED, f'Найдена ссылка на лист {target}.', evidence)
+            result = RuleResult('sheet_references', Outcome.PASSED, f'Найдена текстовая ссылка на лист {target}; позиции и наличие целевого листа этим не подтверждены.', evidence)
         else:
             result = RuleResult('sheet_references', Outcome.NOT_CHECKED,
                                 f'Не подтверждена однозначная ссылка на лист {target}.', evidence)

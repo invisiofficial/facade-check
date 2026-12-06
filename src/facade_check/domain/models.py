@@ -109,16 +109,19 @@ class PageText:
 class PageFacts:
     geometry: PageGeometry
     text: PageText | None
-    sheet: int | None = None
+    sheet: int | str | None = None
     kind: str | None = None
     excerpt: str | None = None
     identity_source: str | None = None
+    identity_from_stamp: bool = False
+    native_text: PageText | None = None
+    identity_conflicted: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class Evidence:
     page: int | None = None
-    sheet: int | None = None
+    sheet: int | str | None = None
     quote: str | None = None
     preview: bool = False
     source: str | None = None

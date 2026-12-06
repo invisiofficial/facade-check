@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import os
 import re
@@ -14,9 +15,12 @@ from pathlib import Path
 from facade_check.application.ports import PdfReadError
 from facade_check.domain.models import PageGeometry, PageText, Word
 
+log = logging.getLogger(__name__)
+
 _PT_TO_MM = 25.4 / 72.0
 _READ_CHUNK_BYTES = 65536
 _MAX_STDERR_BYTES = 1024 * 1024
+_TEXT_BATCH_PAGES = 6
 
 _PAGES_RE = re.compile(r"^Pages:\s+(\d+)\s*$", re.MULTILINE)
 _ENCRYPTED_RE = re.compile(r"^Encrypted:\s+(.+?)\s*$", re.MULTILINE)
@@ -456,6 +460,69 @@ class PopplerPdf:
             raise PdfReadError(
                 f"{self._pdftotext_bin} timed out after {self._timeout:.1f}s"
             ) from exc
+
+    async def text_for_pages(
+        self, path: Path, geometry: tuple[PageGeometry, ...],
+    ) -> tuple[dict[int, PageText], dict[int, str]]:
+        """Read bounded ranges after geometry validation; never shift page numbering."""
+        pdf_path = self._validate_input_path(path)
+        deadline = time.monotonic() + self._timeout
+        pages = [page.number for page in geometry]
+        if pages != list(range(1, len(pages) + 1)) or len(pages) > self._max_pages:
+            raise PdfReadError("Invalid page range for text extraction")
+        sizes = {p.number: (p.width_mm / _PT_TO_MM, p.height_mm / _PT_TO_MM) for p in geometry}
+        result: dict[int, PageText] = {}
+        issues: dict[int, str] = {}
+
+        def parse(raw: bytes, group: list[int]) -> tuple[dict[int, PageText], dict[int, str]]:
+            elements = self._parse_bbox_xml(raw)
+            if len(elements) != len(group):
+                raise PdfReadError("Unexpected page count in pdftotext range")
+            extracted, unreadable = {}, {}
+            for number, element in zip(group, elements, strict=True):
+                try:
+                    extracted[number] = self._extract_page_text(element, *sizes[number])
+                except PdfReadError:
+                    unreadable[number] = 'Не удалось прочитать координаты текста на странице.'
+            return extracted, unreadable
+
+        groups = [pages[i:i + _TEXT_BATCH_PAGES] for i in range(0, len(pages), _TEXT_BATCH_PAGES)]
+        remaining_bytes = self._max_output_bytes
+        while groups:
+            group = groups.pop(0)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                issues.update((n, 'Исчерпан бюджет чтения текстового слоя PDF.')
+                              for n in group if n not in issues)
+                continue
+            if remaining_bytes <= 0:
+                issues.update((n, 'Исчерпан лимит объёма извлечённого текста PDF.') for n in group)
+                continue
+            # Leave time for other ranges. Retry smaller pieces only after the initial ranges.
+            allotment = min(remaining, max(.1, remaining * 1.5 / (len(groups) + 1)))
+            try:
+                async with asyncio.timeout(allotment):
+                    raw = await self._run_command([
+                        self._pdftotext_bin, '-bbox-layout', '-cropbox', '-f', str(group[0]),
+                        '-l', str(group[-1]), str(pdf_path.absolute()), '-',
+                    ], min(deadline, time.monotonic() + allotment), max_stdout_bytes=remaining_bytes)
+                    extracted, unreadable = await asyncio.to_thread(parse, raw, group)
+            except (TimeoutError, PdfReadError) as error:
+                log.warning('PDF text pages %s–%s unavailable: %s', group[0], group[-1], str(error) or 'timeout')
+                message = ('Истекло время чтения диапазона текстового слоя PDF.'
+                           if isinstance(error, TimeoutError) or isinstance(error.__cause__, TimeoutError)
+                           else 'Не удалось прочитать текстовый слой диапазона PDF.')
+                issues.update((n, message) for n in group)
+                if len(group) > 1:
+                    middle = len(group) // 2
+                    groups.extend((group[:middle], group[middle:]))
+                continue
+            remaining_bytes -= len(raw)
+            result.update(extracted)
+            issues.update(unreadable)
+            for n in extracted:
+                issues.pop(n, None)
+        return result, issues
 
     async def render(self, path: Path, page: int, output: Path) -> None:
         if page < 1:

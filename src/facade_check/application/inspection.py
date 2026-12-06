@@ -7,7 +7,8 @@ import logging
 from pathlib import Path
 
 from facade_check.application.ports import (
-    Artifacts, InspectionRepository, MetadataReader, OcrReader, PdfAnalyzer, PdfReadError, VisionAnalyzer, VisionError,
+    Artifacts, InspectionRepository, MetadataReader, OcrReader, PartialMetadataReader,
+    PdfAnalyzer, PdfReadError, RangeTextReader, VisionAnalyzer, VisionError,
 )
 from facade_check.application.text_recovery import recover_text
 from facade_check.application.vision_input import model_input
@@ -65,17 +66,22 @@ class RunInspection:
         status = Status.PARTIAL if self.repository.get(inspection_id)['pages'] else Status.FAILED
         self.repository.finish(inspection_id, status, message)
 
-    async def _read_text(self, path: Path) -> dict[int, PageText]:
+    async def _read_text(self, path: Path, geometry: tuple[PageGeometry, ...]
+                         ) -> tuple[dict[int, PageText], dict[int, str]]:
         try:
-            return await self.pdf.text(path)
+            if isinstance(self.pdf, RangeTextReader):
+                return await self.pdf.text_for_pages(path, geometry)
+            return await self.pdf.text(path), {}
         except PdfReadError as error:
             log.warning('Text layer unavailable: %s', error)
-            return {}
+            return {}, {p.number: 'Не удалось прочитать текстовый слой PDF.' for p in geometry}
 
     async def _read_metadata(self, path: Path, geometry: tuple[PageGeometry, ...]) -> dict[int, PageMetadata]:
         if self.metadata is None:
             return {}
         try:
+            if isinstance(self.metadata, PartialMetadataReader):
+                return await self.metadata.read_available(path, geometry)
             return await self.metadata.read(path, geometry)
         except PdfReadError as error:
             log.warning('PDF metadata unavailable: %s', error)
@@ -90,30 +96,33 @@ class RunInspection:
                 'Нужен полный комплект по Инструкции № 2. Загрузите полный паспорт для новой проверки.')])
             return True
         as_of = datetime.fromisoformat(item['created_at']).astimezone(ZoneInfo('Asia/Novosibirsk')).date()
-        metadata_task = None
+        geometry = await self.pdf.geometry(path)
+        initial_pages = [PageFacts(page, None) for page in geometry]
+        self.repository.save_pages(inspection_id, initial_pages)
+        self.repository.append_results(inspection_id, STATIC_CHECKS['format'](initial_pages))
         async with asyncio.TaskGroup() as readers:
-            text_task = readers.create_task(self._read_text(path))
-            try:
-                geometry = await self.pdf.geometry(path)
-            except PdfReadError as error:
-                text_task.cancel()
-                geometry_error = error
-            else:
-                geometry_error = None
-                metadata_task = readers.create_task(self._read_metadata(path, geometry))
-                initial_pages = [PageFacts(page, None) for page in geometry]
-                self.repository.save_pages(inspection_id, initial_pages)
-                self.repository.append_results(inspection_id, STATIC_CHECKS['format'](initial_pages))
-        if geometry_error is not None:
-            raise geometry_error
-        metadata = metadata_task.result() if metadata_task else {}
-        pages = [identify(PageFacts(page, text_task.result().get(page.number))) for page in geometry]
+            text_task = readers.create_task(self._read_text(path, geometry))
+            metadata_task = readers.create_task(self._read_metadata(path, geometry))
+            extracted, text_issues = await text_task
+            pages = [identify(PageFacts(page, extracted.get(page.number))) for page in geometry]
+            self.repository.save_pages(inspection_id, pages)
+        metadata = metadata_task.result()
         diagnostics = []
         if self.ocr is not None:
             self.repository.phase(inspection_id, 'Локальное распознавание сканов и смешанных листов')
             pages, diagnostics = await recover_text(path, pages, metadata, self.ocr,
-                                                    seconds=min(56, self.deadline * .49),
-                                                    concurrency=self.ocr_concurrency)
+                seconds=max(0, min(56, self.deadline * .49, visual_deadline - asyncio.get_running_loop().time())),
+                concurrency=self.ocr_concurrency)
+        ocr_issues = {r.evidence.page for r in diagnostics if r.evidence}
+        for page in pages:
+            number = page.geometry.number
+            if number in text_issues and (number in ocr_issues or self.ocr is None):
+                diagnostics.append(RuleResult('text_readability', Outcome.NOT_CHECKED, text_issues[number],
+                    Evidence(number, page.sheet, source='pdf_text')))
+            elif self.ocr is None and (not page.text or not page.text.words):
+                diagnostics.append(RuleResult('text_readability', Outcome.NOT_CHECKED,
+                    'Нет читаемого текстового слоя; локальное распознавание не подключено.',
+                    Evidence(number, page.sheet, source='pdf_text')))
         self.repository.save_pages(inspection_id, pages)
         if card.is_heritage:
             diagnostics.append(RuleResult('scope', Outcome.NOT_CHECKED,
@@ -121,7 +130,7 @@ class RunInspection:
         self.repository.append_results(inspection_id, diagnostics)
         self.repository.phase(inspection_id, 'Проверка состава и содержания листов')
 
-        by_sheet: dict[int, list[PageFacts]] = {}
+        by_sheet: dict[int | str, list[PageFacts]] = {}
         for page in pages:
             if page.sheet is not None:
                 by_sheet.setdefault(page.sheet, []).append(page)
@@ -158,7 +167,7 @@ class RunInspection:
                 if sheet == 20 and page.kind != EXPECTED[20]:
                     continue
                 # A positively contradictory native title already has a completeness result.
-                if _documented_mismatch(page, sheet):
+                if page.identity_conflicted or _documented_mismatch(page, sheet):
                     continue
                 visual_tasks.append(branches.create_task(self._save_visual(
                     inspection_id, path, page, sheet, rule_id, preview_locks[page.geometry.number], visual_deadline)))

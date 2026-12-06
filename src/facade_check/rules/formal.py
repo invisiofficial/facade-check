@@ -160,13 +160,12 @@ def _classify_font_family(family: str | None) -> tuple[str, str]:
 
 def _classify_span_role(page: PageFacts, span: FontSpan, w_mm: float, h_mm: float) -> str:
     text = span.text.strip()
-    if _in_stamp_mm(span.x_mm, span.y_mm, w_mm, h_mm):
-        return 'table'
-
-    has_coords = span.x_mm is not None and span.y_mm is not None and w_mm > 0 and h_mm > 0
-
     if page.sheet == 0:
         return 'heading' if re.fullmatch(r'паспорт\s+фасад(?:а|ов)[.!]?', text, re.I) else 'unclassified'
+
+    has_coords = span.x_mm is not None and span.y_mm is not None and w_mm > 0 and h_mm > 0
+    if _in_stamp_mm(span.x_mm, span.y_mm, w_mm, h_mm):
+        return 'table' if page.sheet is not None and not page.identity_conflicted else 'unclassified'
 
     if _HEADING_RE.match(text) and (not has_coords or span.y_mm < h_mm * .20 or
                                      re.fullmatch(r'пояснительная\s+записка', text, re.I)):
@@ -201,7 +200,7 @@ def _check_fonts(pages: list[PageFacts], metadata: Mapping[int, PageMetadata]) -
     if not pages:
         return RuleResult('fonts', Outcome.NOT_CHECKED, 'Нет страниц для проверки шрифтов.')
 
-    violations: list[tuple[int, int | None, str, str, float, str]] = []
+    violations: list[tuple[int, int | str | None, str, str, float, str]] = []
     unknown_reasons: list[str] = []
     checked_count = 0
 
