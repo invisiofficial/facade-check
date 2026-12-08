@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Вход через Каппу — Проверка паспортов фасадов{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Вход через Каппу</h1>
+  <p>Войдите под своей учётной записью Каппы, чтобы проверить паспорт фасадов.</p>
+  {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+  <form method="post" action="/login" class="form-stack">
+    <input type="hidden" name="csrf" value="{{ nonce }}">
+    <div class="form-field">
+      <label for="login_id" class="field-label">Логин или почта</label>
+      <input id="login_id" name="login_id" autocomplete="username" maxlength="254" required>
+    </div>
+    <div class="form-field">
+      <label for="password" class="field-label">Пароль Каппы</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+    </div>
+    <div class="form-actions"><button type="submit" class="btn btn-primary">Войти</button></div>
+  </form>
+</section>
+{% endblock %}

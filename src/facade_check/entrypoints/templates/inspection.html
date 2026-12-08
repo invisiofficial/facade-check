@@ -94,6 +94,7 @@
           {% endif %}
         </span>
         <form method="post" action="/inspections/{{ inspection.id }}/finalize" class="inline-form">
+          {% include "_csrf.html" %}
           {% if fin_ns.unreviewed > 0 %}
             <button
               type="submit"
@@ -114,6 +115,7 @@
     {% endif %}
   </div>
 
+  {% include "_kappa_export.html" %}
   {% set is_interactive = true %}
   {% include "_report_content.html" %}
 {% endif %}

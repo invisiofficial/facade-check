@@ -67,6 +67,13 @@
         cache: "no-store"
       })
         .then(function (response) {
+          if (response.status === 401) {
+            stopped = true;
+            if (noteEl) {
+              noteEl.textContent = "Сессия закончилась. Войдите снова и откройте эту проверку.";
+            }
+            return null;
+          }
           if (response.status === 404) {
             stopped = true;
             if (noteEl) {

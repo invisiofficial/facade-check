@@ -22,6 +22,11 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _sheet_order(value: int | str | None) -> tuple[int, str]:
+    prefix, _, suffix = str(value or 0).partition('.')
+    return int(prefix), suffix
+
+
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
@@ -60,13 +65,20 @@ class SqliteInspections:
                 );
                 CREATE INDEX IF NOT EXISTS queue_order ON inspections(status, created_at);
             ''')
+        with self._write() as db:
+            if not any(row['name'] == 'owner' for row in db.execute('PRAGMA table_info(inspections)')):
+                db.execute('ALTER TABLE inspections ADD COLUMN owner TEXT')
+            db.execute('''CREATE TABLE IF NOT EXISTS kappa_exports (
+                inspection_id TEXT NOT NULL, gateway TEXT NOT NULL, dataset_id INTEGER NOT NULL,
+                entity_id TEXT, PRIMARY KEY (inspection_id, gateway, dataset_id)
+            )''')
 
-    def create(self, inspection_id: str, card: ObjectCard) -> None:
+    def create(self, inspection_id: str, card: ObjectCard, *, owner: str | None = None) -> None:
         with self._connect() as db:
-            db.execute('''INSERT INTO inspections(id, card, created_at, status, phase, ruleset_version)
-                          VALUES(?, ?, ?, ?, ?, ?)''',
+            db.execute('''INSERT INTO inspections(id, card, created_at, status, phase, ruleset_version, owner)
+                          VALUES(?, ?, ?, ?, ?, ?, ?)''',
                        (inspection_id, _json(asdict(card)), _now(), Status.QUEUED,
-                        'Ожидает обработки', RULESET_VERSION))
+                        'Ожидает обработки', RULESET_VERSION, owner))
 
     @staticmethod
     def _get(db: sqlite3.Connection, inspection_id: str) -> dict:
@@ -89,13 +101,41 @@ class SqliteInspections:
             item['queue_seconds'] = round((started - created).total_seconds(), 2)
         item['results'].sort(key=lambda result: (
             result['rule_id'], (result['evidence'] or {}).get('page') or 0,
-            (result['evidence'] or {}).get('sheet') or 0,
+            _sheet_order((result['evidence'] or {}).get('sheet')),
         ))
         return item
 
     def get(self, inspection_id: str) -> dict:
         with self._connect() as db:
             return self._get(db, inspection_id)
+
+    def get_for_owner(self, inspection_id: str, owner: str | None) -> dict:
+        with self._connect() as db:
+            if db.execute('SELECT 1 FROM inspections WHERE id=? AND owner IS ?',
+                          (inspection_id, owner)).fetchone() is None:
+                raise InspectionNotFound('Проверка не найдена.')
+            return self._get(db, inspection_id)
+
+    def kappa_export(self, inspection_id: str, gateway: str, dataset_id: int) -> tuple[bool, str | None]:
+        with self._connect() as db:
+            row = db.execute('SELECT entity_id FROM kappa_exports WHERE inspection_id=? AND gateway=? AND dataset_id=?',
+                             (inspection_id, gateway, dataset_id)).fetchone()
+            return (False, None) if row is None else (True, row['entity_id'])
+
+    def reserve_kappa_export(self, inspection_id: str, gateway: str, dataset_id: int) -> bool:
+        with self._write() as db:
+            return db.execute('INSERT OR IGNORE INTO kappa_exports VALUES(?, ?, ?, NULL)',
+                              (inspection_id, gateway, dataset_id)).rowcount == 1
+
+    def release_kappa_export(self, inspection_id: str, gateway: str, dataset_id: int) -> None:
+        with self._write() as db:
+            db.execute('DELETE FROM kappa_exports WHERE inspection_id=? AND gateway=? AND dataset_id=? AND entity_id IS NULL',
+                       (inspection_id, gateway, dataset_id))
+
+    def complete_kappa_export(self, inspection_id: str, gateway: str, dataset_id: int, entity_id: str) -> None:
+        with self._write() as db:
+            db.execute('UPDATE kappa_exports SET entity_id=? WHERE inspection_id=? AND gateway=? AND dataset_id=? AND entity_id IS NULL',
+                       (entity_id, inspection_id, gateway, dataset_id))
 
     def claim(self, vision_model: str | None) -> str | None:
         with self._write() as db:

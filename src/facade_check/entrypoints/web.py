@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 from typing import Annotated
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+import httpx
+from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -14,10 +15,13 @@ from starlette.concurrency import run_in_threadpool
 
 from facade_check.adapters import report_pdf
 from facade_check.adapters.files import LocalArtifacts
+from facade_check.adapters.kappa import DatasetNotPrivate, KappaClient, KappaError
 from facade_check.adapters.sqlite import SqliteInspections
+from facade_check.application.kappa_export import dataset_entity
 from facade_check.application.ports import InspectionConflict, InspectionNotFound, UploadTooLarge
 from facade_check.application.submission import SubmitInspection
 from facade_check.domain.models import Decision, ObjectCard, Status
+from facade_check.entrypoints.kappa_session import Sessions, install_session_routes, require_csrf
 from facade_check.rules.catalog import CATALOG
 from facade_check.rules.coverage import instruction_coverage
 from facade_check.settings import Settings
@@ -52,7 +56,7 @@ class AcceptedInspection(BaseModel):
     status: str = 'queued'
 
 
-def create_app(settings: Settings) -> FastAPI:
+def create_app(settings: Settings, *, kappa_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     repository = SqliteInspections(settings.data_dir / 'inspections.sqlite3')
     artifacts = LocalArtifacts(settings.data_dir / 'files')
     submit = SubmitInspection(repository, artifacts, settings.max_bytes)
@@ -69,6 +73,10 @@ def create_app(settings: Settings) -> FastAPI:
         yield
 
     app = FastAPI(title='Проверка паспортов фасадов', lifespan=lifespan)
+    kappa = KappaClient(settings.kappa_base_url, kappa_transport) if settings.kappa_enabled else None
+    sessions = Sessions(settings.kappa_base_url) if kappa else None
+    if kappa and sessions:
+        install_session_routes(app, templates, kappa, sessions)
     app.mount('/static', StaticFiles(directory=_ROOT / 'static'), name='static')
 
     @app.middleware('http')
@@ -77,7 +85,7 @@ def create_app(settings: Settings) -> FastAPI:
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['Referrer-Policy'] = 'no-referrer'
-        if request.url.path.startswith(('/inspections', '/api/v1/inspections')):
+        if request.url.path.startswith(('/inspections', '/api/', '/login', '/logout')) or (kappa and request.url.path == '/'):
             response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -98,8 +106,15 @@ def create_app(settings: Settings) -> FastAPI:
             'max_mb': settings.upload_mb, 'error': error, 'values': values,
         }, status_code=status_code)
 
-    def public_inspection(inspection_id: str) -> dict:
-        item = repository.get(inspection_id)
+    def owner(request: Request) -> str | None:
+        session = getattr(request.state, 'kappa_session', None)
+        return session.owner if session else None
+
+    def owned_inspection(request: Request, inspection_id: str) -> dict:
+        return repository.get_for_owner(inspection_id, owner(request))
+
+    def public_inspection(request: Request, inspection_id: str) -> dict:
+        item = owned_inspection(request, inspection_id)
         for result in item['results']:
             definition = CATALOG.get(result['rule_id'])
             if definition is not None:
@@ -110,13 +125,19 @@ def create_app(settings: Settings) -> FastAPI:
         item['instruction_coverage'] = [asdict(row) for row in instruction_coverage(item['ruleset_version'])]
         return item
 
-    def inspection_context(inspection_id: str, *, error=None, report: bool = False) -> tuple[str, dict]:
+    def inspection_context(request: Request, inspection_id: str, *, error=None,
+                           report: bool = False) -> tuple[str, dict]:
         template = 'report.html' if report else 'inspection.html'
-        return template, {'inspection': public_inspection(inspection_id), 'error': error}
+        item = public_inspection(request, inspection_id)
+        export = None
+        if kappa and (dataset_id := settings.kappa_dataset_id) and item['finalized_at'] and item['verdict'] != 'refusal':
+            pending_or_sent, entity_id = repository.kappa_export(inspection_id, settings.kappa_base_url, dataset_id)
+            export = {'pending': pending_or_sent and entity_id is None, 'entity_id': entity_id}
+        return template, {'inspection': item, 'error': error, 'kappa_export': export}
 
     def inspection_page(request: Request, inspection_id: str, *, error=None,
                         status_code=200, report=False):
-        template, context = inspection_context(inspection_id, error=error, report=report)
+        template, context = inspection_context(request, inspection_id, error=error, report=report)
         return templates.TemplateResponse(request, template, context=context, status_code=status_code)
 
     def evidence_preview_pages(item: dict) -> set[int]:
@@ -155,8 +176,8 @@ def create_app(settings: Settings) -> FastAPI:
     def index(request: Request):
         return index_page(request)
 
-    @app.post('/api/v1/inspections', status_code=202, response_model=AcceptedInspection)
-    @app.post('/inspections', include_in_schema=False)
+    @app.post('/api/v1/inspections', status_code=202, response_model=AcceptedInspection, dependencies=[Depends(require_csrf)])
+    @app.post('/inspections', include_in_schema=False, dependencies=[Depends(require_csrf)])
     def upload(request: Request, file: Annotated[UploadFile, File()], address: Annotated[str, Form()],
                cadastral_number: Annotated[str, Form()], territory_category: Annotated[str, Form()],
                is_heritage: Annotated[bool, Form()], package_type: Annotated[str, Form()] = 'full'):
@@ -166,7 +187,7 @@ def create_app(settings: Settings) -> FastAPI:
         try:
             if file.size is not None and file.size > settings.max_bytes:
                 raise UploadTooLarge('Превышен допустимый размер PDF.')
-            inspection_id = submit.execute(ObjectCard(**values), file.file)
+            inspection_id = submit.execute(ObjectCard(**values), file.file, owner=owner(request))
         except ValueError as error:
             code = 413 if isinstance(error, UploadTooLarge) else 422
             if is_api:
@@ -178,8 +199,8 @@ def create_app(settings: Settings) -> FastAPI:
         return RedirectResponse(f'/inspections/{inspection_id}', status_code=303)
 
     @app.get('/api/v1/inspections/{inspection_id}')
-    def inspection_api(inspection_id: str):
-        return public_inspection(inspection_id)
+    def inspection_api(request: Request, inspection_id: str):
+        return public_inspection(request, inspection_id)
 
     @app.get('/inspections/{inspection_id}', response_class=HTMLResponse, include_in_schema=False)
     def inspection_html(request: Request, inspection_id: str):
@@ -190,12 +211,12 @@ def create_app(settings: Settings) -> FastAPI:
         return inspection_page(request, inspection_id, report=True)
 
     @app.get('/inspections/{inspection_id}/report.pdf')
-    async def report_pdf_download(inspection_id: str):
-        template, context = await run_in_threadpool(lambda: inspection_context(inspection_id, report=True))
+    async def report_pdf_download(request: Request, inspection_id: str):
+        template, context = await run_in_threadpool(lambda: inspection_context(request, inspection_id, report=True))
         item = context['inspection']
         if item['status'] in (Status.QUEUED, Status.RUNNING):
             raise InspectionConflict('Отчёт ещё не готов для скачивания.')
-        html = templates.get_template(template).render(context)
+        html = templates.get_template(template).render({**context, 'kappa_export': None})
         load_preview = preview_loader(inspection_id, item)
         try:
             await asyncio.wait_for(pdf_limit.acquire(), timeout=_PDF_WAIT_SECONDS)
@@ -213,8 +234,8 @@ def create_app(settings: Settings) -> FastAPI:
         )
 
     @app.get('/api/v1/inspections/{inspection_id}/pages/{page}/preview', response_class=FileResponse)
-    def preview(inspection_id: str, page: Annotated[int, Field(ge=1, le=60)]):
-        item = repository.get(inspection_id)
+    def preview(request: Request, inspection_id: str, page: Annotated[int, Field(ge=1, le=60)]):
+        item = owned_inspection(request, inspection_id)
         if page not in evidence_preview_pages(item):
             raise HTTPException(404, 'Превью не найдено.')
         path = artifacts.preview_path(inspection_id, page)
@@ -222,17 +243,19 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(404, 'Превью не найдено.')
         return FileResponse(path, media_type='image/jpeg')
 
-    @app.patch('/api/v1/inspections/{inspection_id}/findings/{finding_id}')
-    def review_api(inspection_id: str, finding_id: str, review: FindingReview):
+    @app.patch('/api/v1/inspections/{inspection_id}/findings/{finding_id}', dependencies=[Depends(require_csrf)])
+    def review_api(request: Request, inspection_id: str, finding_id: str, review: FindingReview):
+        owned_inspection(request, inspection_id)
         try:
             repository.review(inspection_id, finding_id, review.decision, review.reason)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-        return public_inspection(inspection_id)
+        return public_inspection(request, inspection_id)
 
-    @app.post('/inspections/{inspection_id}/findings/{finding_id}', include_in_schema=False)
+    @app.post('/inspections/{inspection_id}/findings/{finding_id}', include_in_schema=False, dependencies=[Depends(require_csrf)])
     def review_html(request: Request, inspection_id: str, finding_id: str,
                     decision: Annotated[Decision, Form()], reason: Annotated[str, Form()]):
+        owned_inspection(request, inspection_id)
         try:
             repository.review(inspection_id, finding_id, decision, reason)
         except ValueError as error:
@@ -241,19 +264,69 @@ def create_app(settings: Settings) -> FastAPI:
             return inspection_page(request, inspection_id, error=str(error), status_code=409)
         return RedirectResponse(f'/inspections/{inspection_id}#result-{finding_id}', status_code=303)
 
-    @app.post('/api/v1/inspections/{inspection_id}/finalize')
-    def finalize_api(inspection_id: str, body: Annotated[None, Body()] = None):
+    @app.post('/api/v1/inspections/{inspection_id}/finalize', dependencies=[Depends(require_csrf)])
+    def finalize_api(request: Request, inspection_id: str, body: Annotated[None, Body()] = None):
+        owned_inspection(request, inspection_id)
         # Do not turn a legacy request with decision data into an ordinary finalization.
         repository.finalize(inspection_id)
-        return public_inspection(inspection_id)
+        return public_inspection(request, inspection_id)
 
-    @app.post('/inspections/{inspection_id}/finalize', include_in_schema=False)
+    @app.post('/inspections/{inspection_id}/finalize', include_in_schema=False, dependencies=[Depends(require_csrf)])
     def finalize_html(request: Request, inspection_id: str):
+        owned_inspection(request, inspection_id)
         try:
             repository.finalize(inspection_id)
         except InspectionConflict as error:
             return inspection_page(request, inspection_id, error=str(error), status_code=409)
         return RedirectResponse(f'/inspections/{inspection_id}', status_code=303)
+
+    if kappa and sessions and (dataset_id := settings.kappa_dataset_id):
+        @app.post('/inspections/{inspection_id}/kappa-export', include_in_schema=False,
+                  dependencies=[Depends(require_csrf)])
+        async def export_to_kappa(request: Request, inspection_id: str):
+            item = await run_in_threadpool(owned_inspection, request, inspection_id)
+            args = (inspection_id, settings.kappa_base_url, dataset_id)
+            session = request.state.kappa_session
+
+            async def export_error(message, code):
+                return await run_in_threadpool(inspection_page, request, inspection_id, error=message,
+                                               status_code=code)
+
+            if not item['finalized_at'] or item['verdict'] == 'refusal':
+                return await export_error('Можно отправить только зафиксированный результат новой проверки.', 409)
+            reserved, previous = await run_in_threadpool(repository.kappa_export, *args)
+            if previous:
+                return RedirectResponse(f'/inspections/{inspection_id}#kappa-export', status_code=303)
+            entity = dataset_entity(item)
+            sending = False
+            try:
+                await kappa.ensure_private(dataset_id, session.token)
+                sending = not reserved and await run_in_threadpool(repository.reserve_kappa_export, *args)
+                if sending:
+                    remote_id = await kappa.add_entity(dataset_id, session.token, entity)
+                else:
+                    # No retry POST after an ambiguous timeout or while another request is sending.
+                    remote_id = await kappa.find_entity(dataset_id, session.token, entity)
+                    if remote_id is None:
+                        return await export_error('Отправка ещё выполняется или её результат неизвестен. '
+                                                  'Повторная проверка не создаёт новую запись.', 409)
+                await run_in_threadpool(repository.complete_kappa_export, *args, remote_id)
+            except DatasetNotPrivate:
+                return await export_error('Не найден доступный закрытый датасет типа Tabular. Ничего не отправлено.', 403)
+            except KappaError as err:
+                if sending and err.status in (400, 401, 403, 404, 413, 415, 422, 429):
+                    await run_in_threadpool(repository.release_kappa_export, *args)
+                if err.status == 401:
+                    sessions.revoke(session)
+                    return RedirectResponse('/login', status_code=303)
+                if err.status in (403, 404):
+                    return await export_error('Каппа не разрешила доступ. Проверьте ID датасета и право записи.', 403)
+                if err.status in (400, 413, 415, 422):
+                    return await export_error('Каппа отклонила запись. Проверьте схему датасета (поле report_json).', 422)
+                if err.status == 429:
+                    return await export_error('Каппа временно ограничила запросы. Попробуйте позже.', 429)
+                return await export_error('Каппа не подтвердила отправку. Локальное заключение сохранено.', 503)
+            return RedirectResponse(f'/inspections/{inspection_id}#kappa-export', status_code=303)
 
     return app
 

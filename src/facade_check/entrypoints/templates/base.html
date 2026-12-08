@@ -14,6 +14,12 @@
       </div>
       <nav class="header-nav" aria-label="Навигация">
         <a href="/" class="nav-link">Новая проверка</a>
+        {% if request is defined and request.state.kappa_session %}
+          <form method="post" action="/logout" class="inline-form">
+            <input type="hidden" name="csrf" value="{{ request.state.kappa_session.csrf }}">
+            <button type="submit" class="btn btn-sm btn-secondary">Выйти</button>
+          </form>
+        {% endif %}
         {% block header_actions %}{% endblock %}
       </nav>
     </div>

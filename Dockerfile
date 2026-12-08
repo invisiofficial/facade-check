@@ -10,6 +10,7 @@ RUN apt-get update \
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY src/ src/
+RUN chmod -R a+rX /app/src
 USER 10001:10001
 EXPOSE 8000
 CMD ["uvicorn", "facade_check.entrypoints.web:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000"]

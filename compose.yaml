@@ -10,6 +10,10 @@ services:
     build: .
     ports:
       - "127.0.0.1:${APP_PORT:-8000}:8000"
+    environment:
+      KAPPA_ENABLED: ${KAPPA_ENABLED:-false}
+      KAPPA_BASE_URL: ${KAPPA_BASE_URL:-https://kappa.nsu.ru:8061}
+      KAPPA_DATASET_ID: ${KAPPA_DATASET_ID:-}
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz').close()"]
       interval: 5s

@@ -1,0 +1,17 @@
+{% if kappa_export %}
+  <section id="kappa-export" class="card no-print">
+    <h2>Датасет Каппы</h2>
+    {% if kappa_export.entity_id %}
+      <p>Отправлено. ID записи: <span class="mono">{{ kappa_export.entity_id }}</span></p>
+    {% else %}
+      <p>В закрытый датасет уйдут исходы проверок и решения по замечаниям. PDF, адрес, кадастровый номер и свободный текст не отправляются.</p>
+      {% if kappa_export.pending %}
+        <p>Каппа пока не подтвердила запись. Можно проверить статус без повторной отправки.</p>
+      {% endif %}
+      <form method="post" action="/inspections/{{ inspection.id }}/kappa-export" class="inline-form">
+        {% include "_csrf.html" %}
+        <button type="submit" class="btn btn-secondary">{{ 'Проверить отправку' if kappa_export.pending else 'Отправить в Каппу' }}</button>
+      </form>
+    {% endif %}
+  </section>
+{% endif %}

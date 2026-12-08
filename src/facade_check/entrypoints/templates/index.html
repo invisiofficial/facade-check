@@ -23,6 +23,7 @@
   {% endif %}
 
   <form method="post" action="/inspections" enctype="multipart/form-data" class="form-stack">
+    {% include "_csrf.html" %}
     <div class="form-field">
       <label for="file" class="field-label">PDF-документ паспорта фасадов <span class="required">*</span></label>
       <input

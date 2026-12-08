@@ -369,6 +369,7 @@
                           action="/inspections/{{ inspection.id }}/findings/{{ r.id }}"
                           class="review-form no-print"
                         >
+                          {% include "_csrf.html" %}
                           <div class="review-input-wrap">
                             <label for="reason-{{ r.id }}" class="sr-only">Обоснование решения</label>
                             <input
